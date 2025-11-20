@@ -1,0 +1,22 @@
+[
+  {
+    "ParameterKey": "Environment",
+    "ParameterValue": "staging"
+  },
+  {
+    "ParameterKey": "ProjectName",
+    "ParameterValue": "ts-lambda-api"
+  },
+  {
+    "ParameterKey": "LogLevel",
+    "ParameterValue": "INFO"
+  },
+  {
+    "ParameterKey": "ApiGatewayStageName",
+    "ParameterValue": "v1"
+  },
+  {
+    "ParameterKey": "AllowedOrigins",
+    "ParameterValue": "https://staging.example.com,https://staging-admin.example.com"
+  }
+]

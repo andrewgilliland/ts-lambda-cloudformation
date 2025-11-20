@@ -1,0 +1,528 @@
+AWSTemplateFormatVersion: "2010-09-09"
+Transform: AWS::Serverless-2016-10-31
+Description: "Multi-environment TypeScript Lambda with API Gateway REST API"
+
+Parameters:
+  Environment:
+    Type: String
+    AllowedValues: [dev, staging, prod]
+    Default: dev
+    Description: Environment name (dev, staging, prod)
+
+  ProjectName:
+    Type: String
+    Default: ts-lambda-api
+    Description: Name of the project
+    MinLength: 3
+    MaxLength: 50
+    AllowedPattern: "^[a-zA-Z][a-zA-Z0-9-]*$"
+
+  LogLevel:
+    Type: String
+    AllowedValues: [DEBUG, INFO, WARN, ERROR]
+    Default: INFO
+    Description: Lambda function log level
+
+  ApiGatewayStageName:
+    Type: String
+    Default: v1
+    Description: API Gateway stage name
+    MinLength: 1
+    MaxLength: 20
+    AllowedPattern: "^[a-zA-Z0-9]*$"
+
+  AllowedOrigins:
+    Type: CommaDelimitedList
+    Default: "*"
+    Description: CORS allowed origins (comma-separated list)
+
+Mappings:
+  EnvironmentConfig:
+    dev:
+      LambdaMemorySize: 256
+      LambdaTimeout: 30
+      LogRetentionInDays: 7
+      ApiGatewayLoggingLevel: INFO
+      XRayTracingConfig: PassThrough
+      ThrottlingBurstLimit: 1000
+      ThrottlingRateLimit: 500
+      EnableDetailedMetrics: false
+    staging:
+      LambdaMemorySize: 512
+      LambdaTimeout: 60
+      LogRetentionInDays: 14
+      ApiGatewayLoggingLevel: ERROR
+      XRayTracingConfig: Active
+      ThrottlingBurstLimit: 2000
+      ThrottlingRateLimit: 1000
+      EnableDetailedMetrics: true
+    prod:
+      LambdaMemorySize: 1024
+      LambdaTimeout: 300
+      LogRetentionInDays: 30
+      ApiGatewayLoggingLevel: ERROR
+      XRayTracingConfig: Active
+      ThrottlingBurstLimit: 5000
+      ThrottlingRateLimit: 2000
+      EnableDetailedMetrics: true
+
+Conditions:
+  IsProduction: !Equals [!Ref Environment, prod]
+  IsNotProduction: !Not [!Equals [!Ref Environment, prod]]
+  EnableXRayTracing: !Not [!Equals [!Ref Environment, dev]]
+  EnableDetailedMetrics: !Not [!Equals [!Ref Environment, dev]]
+
+Resources:
+  # API Gateway CloudWatch Role
+  ApiGatewayCloudWatchRole:
+    Type: AWS::IAM::Role
+    Properties:
+      RoleName: !Sub "${ProjectName}-api-cloudwatch-role-${Environment}"
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: apigateway.amazonaws.com
+            Action: sts:AssumeRole
+      ManagedPolicyArns:
+        - arn:aws:iam::aws:policy/service-role/AmazonAPIGatewayPushToCloudWatchLogs
+      Tags:
+        - Key: Environment
+          Value: !Ref Environment
+        - Key: Project
+          Value: !Ref ProjectName
+        - Key: ManagedBy
+          Value: CloudFormation
+
+  # API Gateway Account (for CloudWatch logging)
+  ApiGatewayAccount:
+    Type: AWS::ApiGateway::Account
+    Properties:
+      CloudWatchRoleArn: !GetAtt ApiGatewayCloudWatchRole.Arn
+
+  # Lambda Execution Role
+  LambdaExecutionRole:
+    Type: AWS::IAM::Role
+    Properties:
+      RoleName: !Sub "${ProjectName}-lambda-role-${Environment}"
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: lambda.amazonaws.com
+            Action: sts:AssumeRole
+      ManagedPolicyArns:
+        - arn:aws:iam::aws:policy/service-role/AWSLambdaBasicExecutionRole
+        - !If
+          - EnableXRayTracing
+          - arn:aws:iam::aws:policy/AWSXRayDaemonWriteAccess
+          - !Ref AWS::NoValue
+      Policies:
+        - PolicyName: LambdaExecutionPolicy
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              # CloudWatch Logs
+              - Effect: Allow
+                Action:
+                  - logs:CreateLogGroup
+                  - logs:CreateLogStream
+                  - logs:PutLogEvents
+                Resource:
+                  - !Sub "arn:aws:logs:${AWS::Region}:${AWS::AccountId}:log-group:/aws/lambda/${ProjectName}-*"
+                  - !Sub "arn:aws:logs:${AWS::Region}:${AWS::AccountId}:log-group:/aws/lambda/${ProjectName}-*:*"
+              # SSM Parameters (for configuration)
+              - Effect: Allow
+                Action:
+                  - ssm:GetParameter
+                  - ssm:GetParameters
+                  - ssm:GetParametersByPath
+                Resource: !Sub "arn:aws:ssm:${AWS::Region}:${AWS::AccountId}:parameter/${ProjectName}/${Environment}/*"
+              # Secrets Manager (if needed for sensitive data)
+              - Effect: Allow
+                Action:
+                  - secretsmanager:GetSecretValue
+                Resource: !Sub "arn:aws:secretsmanager:${AWS::Region}:${AWS::AccountId}:secret:${ProjectName}/${Environment}/*"
+      Tags:
+        - Key: Environment
+          Value: !Ref Environment
+        - Key: Project
+          Value: !Ref ProjectName
+        - Key: ManagedBy
+          Value: CloudFormation
+
+  # Lambda Function
+  LambdaFunction:
+    Type: AWS::Lambda::Function
+    Properties:
+      FunctionName: !Sub "${ProjectName}-function-${Environment}"
+      Description: !Sub "${ProjectName} Lambda function for ${Environment} environment"
+      Runtime: nodejs18.x
+      Handler: index.handler
+      Code:
+        ZipFile: |
+          exports.handler = async (event) => {
+            return {
+              statusCode: 200,
+              headers: {
+                'Access-Control-Allow-Origin': '*',
+                'Access-Control-Allow-Headers': 'Content-Type,X-Amz-Date,Authorization,X-Api-Key,X-Amz-Security-Token',
+                'Access-Control-Allow-Methods': 'GET,POST,PUT,DELETE,OPTIONS',
+                'Content-Type': 'application/json'
+              },
+              body: JSON.stringify({ 
+                message: 'Hello from Lambda! (Placeholder - will be replaced during deployment)', 
+                environment: process.env.ENVIRONMENT,
+                timestamp: new Date().toISOString()
+              })
+            };
+          };
+      Role: !GetAtt LambdaExecutionRole.Arn
+      MemorySize:
+        !FindInMap [EnvironmentConfig, !Ref Environment, LambdaMemorySize]
+      Timeout: !FindInMap [EnvironmentConfig, !Ref Environment, LambdaTimeout]
+      Environment:
+        Variables:
+          ENVIRONMENT: !Ref Environment
+          LOG_LEVEL: !Ref LogLevel
+          PROJECT_NAME: !Ref ProjectName
+          NODE_ENV: !If [IsProduction, production, development]
+      TracingConfig:
+        Mode:
+          !FindInMap [EnvironmentConfig, !Ref Environment, XRayTracingConfig]
+      DeadLetterConfig:
+        TargetArn: !GetAtt LambdaDeadLetterQueue.Arn
+      Tags:
+        - Key: Environment
+          Value: !Ref Environment
+        - Key: Project
+          Value: !Ref ProjectName
+        - Key: ManagedBy
+          Value: CloudFormation
+
+  # Lambda Log Group
+  LambdaLogGroup:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: !Sub "/aws/lambda/${LambdaFunction}"
+      RetentionInDays:
+        !FindInMap [EnvironmentConfig, !Ref Environment, LogRetentionInDays]
+      Tags:
+        - Key: Environment
+          Value: !Ref Environment
+        - Key: Project
+          Value: !Ref ProjectName
+        - Key: ManagedBy
+          Value: CloudFormation
+
+  # Lambda Alias for environment-specific versions
+  LambdaAlias:
+    Type: AWS::Lambda::Alias
+    Properties:
+      FunctionName: !Ref LambdaFunction
+      FunctionVersion: $LATEST
+      Name: !Ref Environment
+      Description: !Sub "Alias for ${Environment} environment"
+
+  # Dead Letter Queue for Lambda
+  LambdaDeadLetterQueue:
+    Type: AWS::SQS::Queue
+    Properties:
+      QueueName: !Sub "${ProjectName}-dlq-${Environment}"
+      MessageRetentionPeriod: 1209600 # 14 days
+      Tags:
+        - Key: Environment
+          Value: !Ref Environment
+        - Key: Project
+          Value: !Ref ProjectName
+        - Key: ManagedBy
+          Value: CloudFormation
+
+  # API Gateway REST API
+  RestApi:
+    Type: AWS::ApiGateway::RestApi
+    Properties:
+      Name: !Sub "${ProjectName}-api-${Environment}"
+      Description: !Sub "${ProjectName} REST API for ${Environment} environment"
+      EndpointConfiguration:
+        Types:
+          - REGIONAL
+      Policy:
+        Statement:
+          - Effect: Allow
+            Principal: "*"
+            Action: "execute-api:Invoke"
+            Resource: "*"
+      BinaryMediaTypes:
+        - "image/*"
+        - "application/octet-stream"
+      Tags:
+        - Key: Environment
+          Value: !Ref Environment
+        - Key: Project
+          Value: !Ref ProjectName
+        - Key: ManagedBy
+          Value: CloudFormation
+
+  # API Gateway Resource (for proxy integration)
+  ProxyResource:
+    Type: AWS::ApiGateway::Resource
+    Properties:
+      RestApiId: !Ref RestApi
+      ParentId: !GetAtt RestApi.RootResourceId
+      PathPart: "{proxy+}"
+
+  # OPTIONS method for CORS preflight
+  OptionsMethod:
+    Type: AWS::ApiGateway::Method
+    Properties:
+      RestApiId: !Ref RestApi
+      ResourceId: !Ref ProxyResource
+      HttpMethod: OPTIONS
+      AuthorizationType: NONE
+      Integration:
+        Type: MOCK
+        IntegrationResponses:
+          - StatusCode: 200
+            ResponseParameters:
+              method.response.header.Access-Control-Allow-Headers: "'Content-Type,X-Amz-Date,Authorization,X-Api-Key,X-Amz-Security-Token'"
+              method.response.header.Access-Control-Allow-Methods: "'GET,POST,PUT,DELETE,OPTIONS'"
+              method.response.header.Access-Control-Allow-Origin: !Sub
+                - "'${Origins}'"
+                - Origins: !Join [",", !Ref AllowedOrigins]
+        RequestTemplates:
+          application/json: '{"statusCode": 200}'
+      MethodResponses:
+        - StatusCode: 200
+          ResponseParameters:
+            method.response.header.Access-Control-Allow-Headers: false
+            method.response.header.Access-Control-Allow-Methods: false
+            method.response.header.Access-Control-Allow-Origin: false
+
+  # Root OPTIONS method for CORS
+  RootOptionsMethod:
+    Type: AWS::ApiGateway::Method
+    Properties:
+      RestApiId: !Ref RestApi
+      ResourceId: !GetAtt RestApi.RootResourceId
+      HttpMethod: OPTIONS
+      AuthorizationType: NONE
+      Integration:
+        Type: MOCK
+        IntegrationResponses:
+          - StatusCode: 200
+            ResponseParameters:
+              method.response.header.Access-Control-Allow-Headers: "'Content-Type,X-Amz-Date,Authorization,X-Api-Key,X-Amz-Security-Token'"
+              method.response.header.Access-Control-Allow-Methods: "'GET,POST,PUT,DELETE,OPTIONS'"
+              method.response.header.Access-Control-Allow-Origin: !Sub
+                - "'${Origins}'"
+                - Origins: !Join [",", !Ref AllowedOrigins]
+        RequestTemplates:
+          application/json: '{"statusCode": 200}'
+      MethodResponses:
+        - StatusCode: 200
+          ResponseParameters:
+            method.response.header.Access-Control-Allow-Headers: false
+            method.response.header.Access-Control-Allow-Methods: false
+            method.response.header.Access-Control-Allow-Origin: false
+
+  # Proxy method for all other requests
+  ProxyMethod:
+    Type: AWS::ApiGateway::Method
+    Properties:
+      RestApiId: !Ref RestApi
+      ResourceId: !Ref ProxyResource
+      HttpMethod: ANY
+      AuthorizationType: NONE
+      Integration:
+        Type: AWS_PROXY
+        IntegrationHttpMethod: POST
+        Uri: !Sub
+          - "arn:aws:apigateway:${AWS::Region}:lambda:path/2015-03-31/functions/${LambdaArn}/invocations"
+          - LambdaArn: !GetAtt LambdaFunction.Arn
+
+  # Root method for base path
+  RootMethod:
+    Type: AWS::ApiGateway::Method
+    Properties:
+      RestApiId: !Ref RestApi
+      ResourceId: !GetAtt RestApi.RootResourceId
+      HttpMethod: ANY
+      AuthorizationType: NONE
+      Integration:
+        Type: AWS_PROXY
+        IntegrationHttpMethod: POST
+        Uri: !Sub
+          - "arn:aws:apigateway:${AWS::Region}:lambda:path/2015-03-31/functions/${LambdaArn}/invocations"
+          - LambdaArn: !GetAtt LambdaFunction.Arn
+
+  # Lambda Permission for API Gateway
+  LambdaApiGatewayPermission:
+    Type: AWS::Lambda::Permission
+    Properties:
+      FunctionName: !Ref LambdaFunction
+      Action: lambda:InvokeFunction
+      Principal: apigateway.amazonaws.com
+      SourceArn: !Sub "arn:aws:execute-api:${AWS::Region}:${AWS::AccountId}:${RestApi}/*/*/*"
+
+  # API Gateway Deployment
+  ApiDeployment:
+    Type: AWS::ApiGateway::Deployment
+    DependsOn: [ProxyMethod, OptionsMethod, RootMethod, RootOptionsMethod]
+    Properties:
+      RestApiId: !Ref RestApi
+      Description: !Sub "Deployment for ${Environment} environment"
+
+  # API Gateway Stage
+  ApiStage:
+    Type: AWS::ApiGateway::Stage
+    Properties:
+      StageName: !Ref ApiGatewayStageName
+      RestApiId: !Ref RestApi
+      DeploymentId: !Ref ApiDeployment
+      Description: !Sub "${Environment} stage"
+      MethodSettings:
+        - ResourcePath: "/*"
+          HttpMethod: "*"
+          LoggingLevel:
+            !FindInMap [
+              EnvironmentConfig,
+              !Ref Environment,
+              ApiGatewayLoggingLevel,
+            ]
+          DataTraceEnabled: !If [IsNotProduction, true, false]
+          MetricsEnabled:
+            !FindInMap [
+              EnvironmentConfig,
+              !Ref Environment,
+              EnableDetailedMetrics,
+            ]
+          ThrottlingBurstLimit:
+            !FindInMap [
+              EnvironmentConfig,
+              !Ref Environment,
+              ThrottlingBurstLimit,
+            ]
+          ThrottlingRateLimit:
+            !FindInMap [
+              EnvironmentConfig,
+              !Ref Environment,
+              ThrottlingRateLimit,
+            ]
+      TracingConfig:
+        TracingEnabled: !If [EnableXRayTracing, true, false]
+      Variables:
+        environment: !Ref Environment
+        lambdaAlias: !Ref Environment
+      Tags:
+        - Key: Environment
+          Value: !Ref Environment
+        - Key: Project
+          Value: !Ref ProjectName
+        - Key: ManagedBy
+          Value: CloudFormation
+
+  # CloudWatch Alarm for Lambda Errors (Production only)
+  LambdaErrorAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Condition: IsProduction
+    Properties:
+      AlarmName: !Sub "${ProjectName}-lambda-errors-${Environment}"
+      AlarmDescription: !Sub "Lambda function errors for ${ProjectName} in ${Environment}"
+      MetricName: Errors
+      Namespace: AWS/Lambda
+      Statistic: Sum
+      Period: 300
+      EvaluationPeriods: 2
+      Threshold: 5
+      ComparisonOperator: GreaterThanThreshold
+      Dimensions:
+        - Name: FunctionName
+          Value: !Ref LambdaFunction
+      TreatMissingData: notBreaching
+
+  # CloudWatch Alarm for API Gateway 5xx Errors (Production only)
+  ApiGateway5xxAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Condition: IsProduction
+    Properties:
+      AlarmName: !Sub "${ProjectName}-api-5xx-errors-${Environment}"
+      AlarmDescription: !Sub "API Gateway 5xx errors for ${ProjectName} in ${Environment}"
+      MetricName: 5XXError
+      Namespace: AWS/ApiGateway
+      Statistic: Sum
+      Period: 300
+      EvaluationPeriods: 2
+      Threshold: 10
+      ComparisonOperator: GreaterThanThreshold
+      Dimensions:
+        - Name: ApiName
+          Value: !Sub "${ProjectName}-api-${Environment}"
+        - Name: Stage
+          Value: !Ref ApiGatewayStageName
+      TreatMissingData: notBreaching
+
+Outputs:
+  ApiGatewayRestApiId:
+    Description: API Gateway REST API ID
+    Value: !Ref RestApi
+    Export:
+      Name: !Sub "${ProjectName}-api-id-${Environment}"
+
+  ApiGatewayRestApiUrl:
+    Description: API Gateway REST API URL
+    Value: !Sub "https://${RestApi}.execute-api.${AWS::Region}.amazonaws.com/${ApiGatewayStageName}"
+    Export:
+      Name: !Sub "${ProjectName}-api-url-${Environment}"
+
+  ApiGatewayStage:
+    Description: API Gateway Stage
+    Value: !Ref ApiStage
+    Export:
+      Name: !Sub "${ProjectName}-api-stage-${Environment}"
+
+  LambdaFunctionArn:
+    Description: Lambda Function ARN
+    Value: !GetAtt LambdaFunction.Arn
+    Export:
+      Name: !Sub "${ProjectName}-lambda-arn-${Environment}"
+
+  LambdaFunctionName:
+    Description: Lambda Function Name
+    Value: !Ref LambdaFunction
+    Export:
+      Name: !Sub "${ProjectName}-lambda-name-${Environment}"
+
+  Environment:
+    Description: Deployed Environment
+    Value: !Ref Environment
+    Export:
+      Name: !Sub "${ProjectName}-environment-${Environment}"
+
+  StackName:
+    Description: CloudFormation Stack Name
+    Value: !Ref AWS::StackName
+    Export:
+      Name: !Sub "${ProjectName}-stack-${Environment}"
+
+  Region:
+    Description: AWS Region
+    Value: !Ref AWS::Region
+    Export:
+      Name: !Sub "${ProjectName}-region-${Environment}"
+
+  TestCommands:
+    Description: Example commands to test the API
+    Value: !Sub |
+      # Health check
+      curl https://${RestApi}.execute-api.${AWS::Region}.amazonaws.com/${ApiGatewayStageName}/health
+
+      # Hello endpoint
+      curl "https://${RestApi}.execute-api.${AWS::Region}.amazonaws.com/${ApiGatewayStageName}/hello?name=World"
+
+      # Echo endpoint
+      curl -X POST https://${RestApi}.execute-api.${AWS::Region}.amazonaws.com/${ApiGatewayStageName}/echo \
+        -H "Content-Type: application/json" \
+        -d '{"message": "Hello from API Gateway!"}'

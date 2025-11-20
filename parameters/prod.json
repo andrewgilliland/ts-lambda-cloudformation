@@ -1,0 +1,22 @@
+[
+  {
+    "ParameterKey": "Environment",
+    "ParameterValue": "prod"
+  },
+  {
+    "ParameterKey": "ProjectName",
+    "ParameterValue": "ts-lambda-api"
+  },
+  {
+    "ParameterKey": "LogLevel",
+    "ParameterValue": "ERROR"
+  },
+  {
+    "ParameterKey": "ApiGatewayStageName",
+    "ParameterValue": "v1"
+  },
+  {
+    "ParameterKey": "AllowedOrigins",
+    "ParameterValue": "https://app.example.com,https://admin.example.com"
+  }
+]
