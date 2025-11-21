@@ -18,5 +18,13 @@
   {
     "ParameterKey": "AllowedOrigins",
     "ParameterValue": "https://staging.example.com,https://staging-admin.example.com"
+  },
+  {
+    "ParameterKey": "S3Bucket",
+    "ParameterValue": "ts-lambda-api-artifacts-staging-CHANGEME"
+  },
+  {
+    "ParameterKey": "S3Key",
+    "ParameterValue": "lambda-deployments/ts-lambda-api-staging.zip"
   }
 ]

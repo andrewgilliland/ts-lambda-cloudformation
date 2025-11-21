@@ -18,5 +18,13 @@
   {
     "ParameterKey": "AllowedOrigins",
     "ParameterValue": "http://localhost:3000,http://localhost:8080,*"
+  },
+  {
+    "ParameterKey": "S3Bucket",
+    "ParameterValue": "ts-lambda-api-artifacts-dev-CHANGEME"
+  },
+  {
+    "ParameterKey": "S3Key",
+    "ParameterValue": "lambda-deployments/ts-lambda-api-dev.zip"
   }
 ]

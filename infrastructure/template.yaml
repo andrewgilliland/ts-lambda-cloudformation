@@ -1,6 +1,5 @@
 AWSTemplateFormatVersion: "2010-09-09"
-Transform: AWS::Serverless-2016-10-31
-Description: "Multi-environment TypeScript Lambda with API Gateway REST API"
+Description: "Multi-environment TypeScript Lambda with API Gateway REST API - Pure CloudFormation"
 
 Parameters:
   Environment:
@@ -34,6 +33,24 @@ Parameters:
   AllowedOrigins:
     Type: CommaDelimitedList
     Default: "*"
+    Description: CORS allowed origins (comma-separated list)
+
+  S3Bucket:
+    Type: String
+    Description: S3 bucket containing Lambda deployment package
+    MinLength: 3
+    MaxLength: 63
+
+  S3Key:
+    Type: String
+    Description: S3 key for Lambda deployment package (e.g., lambda-deployment.zip)
+    MinLength: 1
+    MaxLength: 1024
+
+  S3ObjectVersion:
+    Type: String
+    Description: S3 object version for Lambda deployment package (optional)
+    Default: ""
     Description: CORS allowed origins (comma-separated list)
 
 Mappings:
@@ -71,6 +88,7 @@ Conditions:
   IsNotProduction: !Not [!Equals [!Ref Environment, prod]]
   EnableXRayTracing: !Not [!Equals [!Ref Environment, dev]]
   EnableDetailedMetrics: !Not [!Equals [!Ref Environment, dev]]
+  HasS3ObjectVersion: !Not [!Equals [!Ref S3ObjectVersion, ""]]
 
 Resources:
   # API Gateway CloudWatch Role
@@ -100,6 +118,20 @@ Resources:
     Type: AWS::ApiGateway::Account
     Properties:
       CloudWatchRoleArn: !GetAtt ApiGatewayCloudWatchRole.Arn
+
+  # Dead Letter Queue for Lambda
+  LambdaDeadLetterQueue:
+    Type: AWS::SQS::Queue
+    Properties:
+      QueueName: !Sub "${ProjectName}-dlq-${Environment}"
+      MessageRetentionPeriod: 1209600  # 14 days
+      Tags:
+        - Key: Environment
+          Value: !Ref Environment
+        - Key: Project
+          Value: !Ref ProjectName
+        - Key: ManagedBy
+          Value: CloudFormation
 
   # Lambda Execution Role
   LambdaExecutionRole:
@@ -145,6 +177,11 @@ Resources:
                 Action:
                   - secretsmanager:GetSecretValue
                 Resource: !Sub "arn:aws:secretsmanager:${AWS::Region}:${AWS::AccountId}:secret:${ProjectName}/${Environment}/*"
+              # SQS (for DLQ)
+              - Effect: Allow
+                Action:
+                  - sqs:SendMessage
+                Resource: !GetAtt LambdaDeadLetterQueue.Arn
       Tags:
         - Key: Environment
           Value: !Ref Environment
@@ -162,23 +199,12 @@ Resources:
       Runtime: nodejs18.x
       Handler: index.handler
       Code:
-        ZipFile: |
-          exports.handler = async (event) => {
-            return {
-              statusCode: 200,
-              headers: {
-                'Access-Control-Allow-Origin': '*',
-                'Access-Control-Allow-Headers': 'Content-Type,X-Amz-Date,Authorization,X-Api-Key,X-Amz-Security-Token',
-                'Access-Control-Allow-Methods': 'GET,POST,PUT,DELETE,OPTIONS',
-                'Content-Type': 'application/json'
-              },
-              body: JSON.stringify({ 
-                message: 'Hello from Lambda! (Placeholder - will be replaced during deployment)', 
-                environment: process.env.ENVIRONMENT,
-                timestamp: new Date().toISOString()
-              })
-            };
-          };
+        S3Bucket: !Ref S3Bucket
+        S3Key: !Ref S3Key
+        S3ObjectVersion: !If
+          - HasS3ObjectVersion
+          - !Ref S3ObjectVersion
+          - !Ref AWS::NoValue
       Role: !GetAtt LambdaExecutionRole.Arn
       MemorySize:
         !FindInMap [EnvironmentConfig, !Ref Environment, LambdaMemorySize]
@@ -227,19 +253,6 @@ Resources:
       Description: !Sub "Alias for ${Environment} environment"
 
   # Dead Letter Queue for Lambda
-  LambdaDeadLetterQueue:
-    Type: AWS::SQS::Queue
-    Properties:
-      QueueName: !Sub "${ProjectName}-dlq-${Environment}"
-      MessageRetentionPeriod: 1209600 # 14 days
-      Tags:
-        - Key: Environment
-          Value: !Ref Environment
-        - Key: Project
-          Value: !Ref ProjectName
-        - Key: ManagedBy
-          Value: CloudFormation
-
   # API Gateway REST API
   RestApi:
     Type: AWS::ApiGateway::RestApi

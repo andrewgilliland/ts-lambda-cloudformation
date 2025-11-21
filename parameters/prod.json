@@ -18,5 +18,13 @@
   {
     "ParameterKey": "AllowedOrigins",
     "ParameterValue": "https://app.example.com,https://admin.example.com"
+  },
+  {
+    "ParameterKey": "S3Bucket",
+    "ParameterValue": "ts-lambda-api-artifacts-prod-CHANGEME"
+  },
+  {
+    "ParameterKey": "S3Key",
+    "ParameterValue": "lambda-deployments/ts-lambda-api-prod.zip"
   }
 ]
